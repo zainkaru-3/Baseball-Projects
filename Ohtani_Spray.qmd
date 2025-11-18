@@ -1,0 +1,212 @@
+---
+title: "Ohtani Hit Location and Exit Velocity Analysis (2024)"
+author: "Zain Karu"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    smooth-scroll: true
+    code-fold: true
+    df-print: paged
+editor: visual
+---
+
+```{r}
+#| echo : false
+library(infer)
+library(tidyverse)
+library(ggplot2)
+library(baseballr)
+library(dplyr)
+tinytex::tinytex_root()
+
+
+```
+
+## Introduction
+
+Shohei Ohtani is one of MLB’s most productive hitters. The goal of this report is to examine how his **2024 exit velocity (EV - in mph)** varies depending on his hit **spray direction** (pull, center, opposite field) while he is at the plate.
+
+We use Statcast ball-in-play data from March–November 2024.
+
+
+## Report
+
+### Pulling Statcast Data
+
+We retrieve Ohtani's 2024 batted ball data using "statcast_search().
+
+
+```{r}
+get_hitter_data <- function(playerid, year)
+{message("Pulling Statcast Data...")
+  df<- statcast_search(
+    start_date = paste0( "2024-03-01"), 
+    end_date = paste0("2024-11-30"), 
+    playerid = 660271
+  )
+  
+  df |> 
+    filter(!is.na(launch_speed))
+  }
+```
+
+### Scale Statcast coordinates to feet
+
+We use a formula derived by reverse engineering Statcast data to standard MLB field dimensions.
+
+
+```{r}
+convert_coords <- function(df) {
+  df |> 
+    mutate( 
+      x = (hc_x - 125.42) / 1.143, 
+      y = hit_distance_sc
+      #y = (198.27 - hc_y) / 1.143
+      
+      )
+}
+```
+
+### Spraychart function 
+We create a function that is able to generate a spray chart of all of Ohtani's batted balls in 2024. 
+
+```{r}
+make_spray_chart <- function(df, player_name) {
+ggplot(df, aes(x = x, y = y)) +
+  geom_point(alpha = 0.6) +
+  coord_fixed() +
+  scale_x_continuous(limits = c(-100, 100)) +
+  scale_y_continuous(limits = c(0, 500)) +
+  labs(
+    title = paste("Spray Chart:", player_name),
+    x = "Horizontal Location (ft)",
+    y = "Vertical Location (ft)") }
+           
+
+```
+### Generation of Ohtani's hit spray chart (2024)
+
+We pull Shohei Ohtani's Statcast data using the get_hitter_data() and then convert the retrieved coordinates. Once that is done, we can use the make_spray_chart() function created earlier to generate his spray chart.  
+
+*When x < 0, ball is on the left field side. When x > 0, ball is hit to the right field side.*
+*The y coordinate represents the distance from home plate that the ball travels.*
+
+
+```{r}
+ohtani_raw <- get_hitter_data(playerid = 660271, year = 2024 )
+
+ohtani <- convert_coords(ohtani_raw)
+
+make_spray_chart(ohtani, "Shohei Ohtani")
+```
+
+### Generating a spraychart that now accounts for hit exit velocity (EV).
+
+We created a new spraychart function is very similar to the last one, but with one key difference. It is able to color each point in the visualization based on how hard it was hit, based on the *launch_speed* variable. 
+
+```{r}
+
+
+make_spray_chart2 <- function(df, player_name) {
+  
+  ggplot(df, aes(x = x, y = y, color = launch_speed)) + geom_point(alpha = 0.65)+
+    coord_fixed()+ 
+    scale_x_continuous(limits = c(-100, 100)) + 
+    scale_y_continuous(limits = c(0, 500))+ 
+    labs(
+      title = paste0("Spray Chart with Exit Velocity (mph)", player_name), 
+      x = "Horizontal Location (ft, relative to home plate)", 
+      y = "Vertical Location (ft, relative to home plate)"
+      
+    )
+  
+  
+  
+}
+
+
+
+
+    
+    
+```
+
+```{r}
+make_spray_chart2(ohtani, "Shohei Ohtani")
+```
+### Create Spray Direction Variable
+
+Batted balls are categorized as **Pull**, **Center**, or **Opposite Field** based on horizontal spray (x-value).
+
+Then, we calculate Shohei Ohtani's average exit velocity and sample size for each spray category.
+
+
+
+
+```{r}
+ohtani_ev <- ohtani |> 
+  filter(!is.na(launch_speed)) |> 
+  mutate(
+    spray_dir = case_when(
+      x > 25 ~ "Pull", 
+      x< -25 ~ "Oppo", 
+      TRUE ~ "Center"
+    )
+    
+  )
+
+ohtani_ev |> 
+  group_by(spray_dir) |> 
+  summarize(
+    mean_EV = mean(launch_speed), 
+    n = n()
+  )
+
+
+
+```
+### Permutation ANOVA Hypothesis Test
+
+A permutation-based ANOVA tests whether Ohtani’s exit velocity differs by spray direction.
+
+
+```{r}
+
+
+library(infer)
+
+# Step 1: Observed F-statistic
+obs_stat <- ohtani_ev |> 
+  specify(launch_speed ~ spray_dir) |> 
+  hypothesize(null = "independence") |> 
+  calculate(stat = "F")
+
+# Step 2: Null distribution
+null_dist <- ohtani_ev |> 
+  specify(launch_speed ~ spray_dir) |> 
+  hypothesize(null = "independence") |> 
+  generate(reps = 50000, type = "permute") |> 
+  calculate(stat = "F")
+
+# Step 3: p-value
+p_val <- null_dist |> 
+  get_p_value(obs_stat = obs_stat, direction = "greater")
+
+p_val
+
+null_dist |> 
+  visualize() + 
+  shade_p_value(obs_stat = obs_stat, direction = "greater") + 
+  labs(title = "Permutation Test for EV by Spray Direction")
+```
+
+## Findings
+
+Using a permutation-based ANOVA with 50,000 resamples, this analysis tested whether Shohei Ohtani’s 2024 average exit velocity (EV) differed by spray direction — Pull (right field), Center, and Opposite Field (left field) — based on Statcast batted-ball data. The hypothesis test produced a p-value of p = 0.000, indicating extremely strong evidence against the null hypothesis of equal mean exit velocity across all three field regions.
+
+Because p < 0.05, we conclude that Ohtani’s 2024 batted-ball exit velocity is not uniform across spray directions. The summary statistics show that his hardest contact tends to occur on pulled balls, with center-field contact slightly lower, and opposite-field contact generally hit with the least force. This pattern is consistent with known hitter biomechanics: pulling the baseball typically allows hitters to rotate more efficiently, leverage bat speed, and drive the ball with greater power.
+
+In baseball terms, these results suggest that Ohtani generates his highest-quality contact when he turns on the ball and drives it toward right field. Understanding this spray-performance relationship provides an analytical foundation for scouting, defensive positioning, and pitch strategy against him. It may also offer insight into why Ohtani excels at producing extra-base hits and home runs when he is able to pull the ball in the air.
